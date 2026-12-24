@@ -1,0 +1,231 @@
+// Licensed to Apache Software Foundation (ASF) under one or more contributor
+// license agreements. See the NOTICE file distributed with
+// this work for additional information regarding copyright
+// ownership. Apache Software Foundation (ASF) licenses this file to you under
+// the Apache License, Version 2.0 (the "License"); you may
+// not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//	http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+package rca
+
+import (
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/apache/skywalking-banyandb/pkg/transfer/exitcode"
+	"github.com/apache/skywalking-banyandb/pkg/transfer/format/manifest"
+)
+
+// collect runs a collection of data-0 into dir from a proxy that answers with handler.
+func collect(ctx context.Context, t *testing.T, dir string, handler http.HandlerFunc) error {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+	proxy, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	return CollectMetrics(ctx, Metrics{
+		Proxy: proxy, Output: dir, Pods: []string{"data-0"}, Start: windowStart, End: windowEnd, MaxBytes: 1 << 20,
+	}, io.Discard)
+}
+
+func answer(points ...string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "["+seriesJSON("a", "up", `{}`, points...)+"]")
+	}
+}
+
+func TestObserve_AGapIsOverOneAndAHalfIntervals(t *testing.T) {
+	var samples []sample
+	for _, sec := range []int{0, 10, 10, 20, 30, 45, 61} { // 10s apart, then 15s and 16s
+		samples = append(samples, sample{unixNano: windowStart.Add(time.Duration(sec) * time.Second).UnixNano()})
+	}
+	require.Equal(t, &observations{
+		MedianInterval: "10s",
+		Gaps:           []gap{{Start: "2026-12-24T10:00:45Z", End: "2026-12-24T10:01:01Z"}},
+	}, observe(samples))
+	require.Nil(t, observe(samples[1:3]), "one time has no interval")
+}
+
+// Whatever step a run was killed at, the next one saves its own samples.
+func TestCollectMetrics_AfterAKilledRun(t *testing.T) {
+	for _, m := range []string{"", combined} {
+		for _, left := range [][]string{
+			{"rca/fodc_metrics/.samples.csv.123.tmp"},
+			{"rca/fodc_metrics/samples.csv"},
+			{"rca/fodc_metrics/samples.csv", ".manifest.json.45.tmp"},
+		} {
+			dir := t.TempDir()
+			if m != "" {
+				put(t, dir, manifest.FileName, m)
+			}
+			for _, name := range left {
+				put(t, dir, name, "old")
+			}
+			err := collect(context.Background(), t, dir, answer(point(1, "7")))
+			require.Equal(t, exitcode.ExitIncomplete, exitcode.For(err), "%v", err)
+			require.Equal(t, []string{"manifest.json", "rca", "rca/fodc_metrics", samplesPath}, names(t, dir))
+			body, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(samplesPath)))
+			require.NoError(t, err)
+			require.NotContains(t, string(body), "old")
+		}
+	}
+}
+
+func TestCollectMetrics_TheSamplesOfAKilledRunStayUntilThereIsAnEntry(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, samplesPath, "old")
+	_, err := (&samplesFile{dir: dir}).finish()
+	require.NoError(t, err)
+	require.FileExists(t, filepath.Join(dir, filepath.FromSlash(samplesPath)), "the manifest is not written yet")
+	err = collect(context.Background(), t, dir, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) })
+	require.Equal(t, exitcode.ExitRuntime, exitcode.For(err), "%v", err)
+	require.FileExists(t, filepath.Join(dir, filepath.FromSlash(samplesPath)))
+
+	err = collect(context.Background(), t, dir, answer())
+	require.Equal(t, exitcode.ExitIncomplete, exitcode.For(err), "%v", err)
+	require.Equal(t, []string{"manifest.json"}, names(t, dir), "an entry without files has none")
+}
+
+func TestCollectMetrics_AFailedManifestWriteLeavesNothing(t *testing.T) {
+	dir := t.TempDir()
+	err := collect(context.Background(), t, dir, func(w http.ResponseWriter, r *http.Request) {
+		put(t, dir, "manifest.json/in the way", "")
+		answer(point(1, "7"))(w, r)
+	})
+	require.Equal(t, exitcode.ExitRuntime, exitcode.For(err), "%v", err)
+	require.ErrorContains(t, err, "manifest.json")
+	require.Equal(t, []string{"manifest.json", "manifest.json/in the way"}, names(t, dir))
+}
+
+func TestHasEntry(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, manifest.FileName)
+	require.False(t, hasEntry(path))
+	put(t, dir, manifest.FileName, combined)
+	require.False(t, hasEntry(path))
+	put(t, dir, manifest.FileName, `{"rca":{"sources":{"fodc_metrics":{"version":1}}}}`)
+	require.True(t, hasEntry(path))
+}
+
+// doneOnceWritten ends as soon as a file matching pattern exists.
+type doneOnceWritten struct {
+	context.Context
+	pattern string
+}
+
+func (c doneOnceWritten) Err() error {
+	if m, _ := filepath.Glob(c.pattern); len(m) > 0 {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func TestCollectMetrics_TimeoutWhileWriting(t *testing.T) {
+	points := make([]string, 2*ctxCheckRows)
+	for i := range points {
+		points[i] = point(1, "1")
+	}
+	for name, file := range map[string]string{"rows": ".samples.csv.*.tmp", "manifest": "samples.csv"} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "out")
+			ctx := doneOnceWritten{context.Background(), filepath.Join(dir, filepath.FromSlash(samplesDir), file)}
+			err := collect(ctx, t, dir, answer(points...))
+			require.ErrorContains(t, err, "--timeout reached")
+			require.Equal(t, exitcode.ExitRuntime, exitcode.For(err))
+			require.NoDirExists(t, dir)
+		})
+	}
+}
+
+// The transport sends a request again when the server closes a reused connection.
+func TestCollectMetrics_AsksForEachPodOnce(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/moved" { // a redirect has a connection of its own
+			http.Redirect(w, r, "/moved", http.StatusFound)
+			return
+		}
+		if requests.Add(1) == 1 {
+			_, _ = io.WriteString(w, "[]")
+			return
+		}
+		panic(http.ErrAbortHandler)
+	}))
+	defer srv.Close()
+	proxy, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	err = CollectMetrics(context.Background(), Metrics{
+		Proxy: proxy, Output: t.TempDir(), Pods: []string{"data-0", "data-1"}, Start: windowStart, End: windowEnd, MaxBytes: 1 << 20,
+	}, io.Discard)
+	require.Equal(t, exitcode.ExitIncomplete, exitcode.For(err), "%v", err)
+	require.EqualValues(t, 2, requests.Load())
+}
+
+// A connect that hangs ends with the time of the request, not with a dial error.
+func TestFetch_AHangingConnectIsUnreachable(t *testing.T) {
+	saved := http.DefaultTransport
+	defer func() { http.DefaultTransport = saved }()
+	http.DefaultTransport = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	proxy, err := url.Parse("http://proxy")
+	require.NoError(t, err)
+	_, err = fetch(ctx, Metrics{Proxy: proxy}, "data-0")
+	require.Equal(t, reasonUnreachable, failure(err), "%v", err)
+}
+
+func TestSamplesFile_StopsBetweenRows(t *testing.T) {
+	dir := t.TempDir()
+	out := &samplesFile{dir: dir, left: 1 << 20}
+	defer out.discard()
+	ctx := doneOnceWritten{context.Background(), filepath.Join(dir, filepath.FromSlash(samplesDir), "*")}
+	rows, err := out.write(ctx, "data-0", &reply{series: []series{{}}, samples: make([]sample, 2*ctxCheckRows)})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Equal(t, ctxCheckRows, rows)
+}
+
+func skipRoot(t *testing.T) {
+	t.Helper()
+	if os.Geteuid() <= 0 {
+		t.Skip("needs file permissions")
+	}
+}
+
+func TestSamplesFile_AFailedSyncLeavesNothing(t *testing.T) {
+	skipRoot(t)
+	dir := t.TempDir()
+	out := &samplesFile{dir: dir, left: 1 << 20}
+	_, err := out.write(context.Background(), "data-0", &reply{series: []series{{}}, samples: make([]sample, 1)})
+	require.NoError(t, err)
+	// Without the read permission the rename works and the sync of the directory does not.
+	own := filepath.Join(dir, filepath.FromSlash(samplesDir))
+	require.NoError(t, os.Chmod(own, 0o300))
+	_, err = out.finish()
+	require.Error(t, err)
+	require.FileExists(t, out.target())
+	out.discard()
+	require.Empty(t, names(t, dir))
+}

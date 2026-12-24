@@ -19,6 +19,7 @@ package rca
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -47,12 +48,12 @@ func read(body string, limit int64) (*reply, error) {
 
 func TestReadReply_KeepsTheWindowInTimeOrder(t *testing.T) {
 	r, err := read("["+strings.Join([]string{
-		seriesJSON("a", "up", `{"z":"1","b":"2"}`, point(-1, "1"), point(0, "2"), point(59, "3.5"), point(60, "4")),
+		seriesJSON("a", "up", `{"z":"<1>","b":"2"}`, point(-1, "1"), point(0, "2"), point(59, "3.5"), point(60, "4")),
 		seriesJSON("a", "outside", `{}`, point(60, "9")),
 		seriesJSON("a", "cpu", `{}`, point(59, "5"), point(30, "6")),
 	}, ",")+"]\n", maxReplyBytes)
 	require.NoError(t, err)
-	require.Equal(t, []series{{"up", `{"b":"2","z":"1"}`, "a"}, {"cpu", "{}", "a"}}, r.series)
+	require.Equal(t, []series{{"up", `{"b":"2","z":"<1>"}`, "a"}, {"cpu", "{}", "a"}}, r.series)
 	at := func(sec int64) int64 { return windowStart.UnixNano() + sec*int64(time.Second) }
 	require.Equal(t, []sample{{at(0), 2, 0}, {at(30), 6, 1}, {at(59), 5, 1}, {at(59), 3.5, 0}}, r.samples)
 }
@@ -96,6 +97,32 @@ func TestReadReply_Malformed(t *testing.T) {
 			_, err := read(body, maxReplyBytes)
 			require.Error(t, err)
 			require.False(t, errors.Is(err, errReplyTooBig) || errors.Is(err, errAmbiguous), "%v", err)
+		})
+	}
+}
+
+// A body at the limit, of the smallest samples or of the smallest series, is held in less than
+// twice its size.
+func TestReadReply_BoundsMemory(t *testing.T) {
+	one := point(1, "1")
+	for name, item := range map[string]struct{ head, body, tail string }{
+		"samples": {`[{"agent_id":"a","data":[` + one, "," + one, `],"labels":{},"name":"u","pod_name":"data-0"}]`},
+		"series":  {"[" + seriesJSON("a", "u", "{}", one), `,{"agent_id":"a","data":[` + one + `],"labels":{},"name":"u","pod_name":"data-0"}`, "]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := (maxReplyBytes - len(item.head) - len(item.tail)) / len(item.body)
+			body := item.head + strings.Repeat(item.body, n) + item.tail
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			r, err := read(body, maxReplyBytes)
+			require.NoError(t, err)
+			require.Len(t, r.samples, n+1)
+			runtime.GC()
+			runtime.ReadMemStats(&after)
+			require.Less(t, int64(after.HeapAlloc)-int64(before.HeapAlloc), int64(2*maxReplyBytes))
+			runtime.KeepAlive(body)
+			runtime.KeepAlive(r)
 		})
 	}
 }

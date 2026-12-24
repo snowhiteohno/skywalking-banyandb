@@ -146,11 +146,11 @@ func newReleaseSessionCmd() *cobra.Command {
 	return c
 }
 
-// isDataCommand reports whether c is the data command or one of its subcommands, which do
-// not use the bydbctl config file.
+// isDataCommand reports whether c is the data or the rca command or one of their subcommands,
+// which do not use the bydbctl config file.
 func isDataCommand(c *cobra.Command) bool {
 	for ; c != nil && c.HasParent(); c = c.Parent() {
-		if c.Name() == "data" && !c.Parent().HasParent() {
+		if (c.Name() == "data" || c.Name() == "rca") && !c.Parent().HasParent() {
 			return true
 		}
 	}

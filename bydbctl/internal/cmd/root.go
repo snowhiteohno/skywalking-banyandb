@@ -82,7 +82,7 @@ func ResetFlags() {
 // Execute executes the root command.
 func Execute() error {
 	err := rootCmd.Execute()
-	// The data commands return an exitcode.ExitError carrying one of the exit codes package
+	// The data and rca commands return an exitcode.ExitError carrying one of the exit codes package
 	// pkg/transfer/exitcode documents; print it and exit with that code. Any other error goes
 	// back to the caller as before.
 	var exitErr *exitcode.ExitError
@@ -108,7 +108,7 @@ func RootCmdFlags(command *cobra.Command) {
 
 	command.AddCommand(newGroupCmd(), newUseCmd(), newStreamCmd(), newMeasureCmd(), newTopnCmd(),
 		newIndexRuleCmd(), newIndexRuleBindingCmd(), newPropertyCmd(), newTraceCmd(), newQueryCmd(),
-		newHealthCheckCmd(), newAnalyzeCmd(), newAgentCmd(), newAgentToolBridgeCmd(), newDataCmd())
+		newHealthCheckCmd(), newAnalyzeCmd(), newAgentCmd(), newAgentToolBridgeCmd(), newDataCmd(), newRCACmd())
 	activeRoot = command
 }
 
@@ -165,7 +165,7 @@ func initConfig() {
 	if findErr == nil && command.Name() == "agent-tool-bridge" {
 		return
 	}
-	// The data commands take their settings from flags, plan.yaml and BYDBCTL_* only: they
+	// The data commands take their settings from flags, plan.yaml and BYDBCTL_* only, rca from flags: they
 	// neither read nor create the config file, so they never look up the home directory.
 	if findErr == nil && isDataCommand(command) {
 		bindEnvAndFlags()

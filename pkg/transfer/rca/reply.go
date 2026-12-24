@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -117,9 +118,11 @@ func (r *reply) decodeSeries(dec *json.Decoder, pod string, start, end time.Time
 		case "labels":
 			labels := map[string]string{}
 			if err = dec.Decode(&labels); err == nil {
-				var text []byte
-				text, err = json.Marshal(labels)
-				s.labels = string(text)
+				var text strings.Builder
+				enc := json.NewEncoder(&text)
+				enc.SetEscapeHTML(false) // it would make them up to six times as long
+				err = enc.Encode(labels)
+				s.labels = strings.TrimSuffix(text.String(), "\n")
 			}
 		case "data":
 			err = r.decodeSamples(dec, start, end)
