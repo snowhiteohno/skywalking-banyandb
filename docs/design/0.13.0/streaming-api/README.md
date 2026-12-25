@@ -1,8 +1,19 @@
 # Streaming API: progressive queries and acknowledged write streams
 
+**Trace design revision (2026-12-25):**
+[Span-level trace streaming](trace-span-streaming.md) replaces the unreleased
+whole-trace StreamQuery contract with one pipeline from index selection through
+all-span retrieval to the client. Traces can interleave; explicit per-trace
+completion and payload fragments handle slow reads and large prompts. Successful
+gRPC termination completes the query. The [test and benchmark plan](trace-span-benchmark.md)
+specifies deterministic stall, fairness, pagination and bounded-memory scenarios.
+These are proposed changes; the implementation status and historical decisions
+below are not claims that this replacement has shipped. The new design takes
+precedence over their trace-specific whole-entry and equal-key-run rules.
+
 Status: **partially implemented on main for 0.13.0**. Native trace StreamQuery,
-BydbQL trace streaming and `bydbctl query --stream` are merged. Public measure and
-stream-model StreamQuery remain pending. Decisions recorded in §13 on 2026-10-14
+native measure StreamQuery, BydbQL trace streaming and `bydbctl query --stream` are
+implemented. BydbQL measure and stream-model streaming remain pending. Decisions recorded in §13 on 2026-10-14
 and 2026-10-15; implementation status checked on 2026-12-23.
 
 | Public streaming capability | Status on main |
@@ -10,7 +21,8 @@ and 2026-10-15; implementation status checked on 2026-12-23.
 | Shared streaming messages, handler infrastructure and native trace RPC/gateway | Implemented in [#1547](https://github.com/apache/skywalking-banyandb/pull/1547). |
 | BydbQL dispatcher and trace streaming | Implemented in [#1548](https://github.com/apache/skywalking-banyandb/pull/1548). |
 | `bydbctl query --stream`, YAML and NDJSON output | Implemented for trace in [#1549](https://github.com/apache/skywalking-banyandb/pull/1549). |
-| Native and BydbQL streaming for measure and the stream data model | Pending; their BydbQL streaming statements currently return UNIMPLEMENTED. |
+| Native measure RPC and gateway | Implemented in [#1555](https://github.com/apache/skywalking-banyandb/pull/1555). |
+| BydbQL streaming for measure, native and BydbQL streaming for the stream data model | Pending; their BydbQL streaming statements currently return UNIMPLEMENTED. |
 | Stream-model timestamp-window deduplication | Design only; not activated by the trace implementation. |
 
 For current usage, see the [client guide](../../../interacting/client.md#streamed-trace-queries)

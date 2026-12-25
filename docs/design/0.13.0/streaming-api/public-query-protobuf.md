@@ -1,5 +1,22 @@
 # Public streaming query protobuf API
 
+**Trace design revision (2026-12-25):** the proposed 0.13.0 trace contract is now
+[interleaved span-level streaming](trace-span-streaming.md), with a streaming
+selection/retrieval pipeline, payload fragments, result positions and explicit
+per-trace completion. It replaces the unreleased whole-trace stream; there is no
+opt-in mode. Successful gRPC termination completes a trace query without a
+mandatory application trailer. The trace-specific whole-entry, equal-key-run,
+ordering, sizing and trailer rules below describe the prior implementation, not
+the revised target. Shared rules still apply where the new design does not
+override them; measure and stream-model contracts are unchanged. See the
+[revised test plan](trace-span-benchmark.md). This is a design change, not a claim
+that the replacement is implemented.
+
+The revised trace Header uses the new TRACE_SPANS semantics; trace data byte caps
+are hard ceilings, with separate bounded control-event caps. Final statistics
+remain optional. Execution tracing (`trace=true`) is initially rejected before
+output; ordinary trace lookup/search and unary execution tracing are distinct.
+
 Status: **partially implemented on main for 0.13.0**, checked on 2026-12-23.
 The shared protocol and native trace streaming are merged in
 [#1547](https://github.com/apache/skywalking-banyandb/pull/1547), BydbQL trace
@@ -7,8 +24,9 @@ streaming in [#1548](https://github.com/apache/skywalking-banyandb/pull/1548), a
 `bydbctl query --stream` in
 [#1549](https://github.com/apache/skywalking-banyandb/pull/1549).
 
-Public native and BydbQL streaming for measure and the stream data model remain
-pending. The stream timestamp-window option below is still a proposal, not a
+Native measure streaming is in
+[#1555](https://github.com/apache/skywalking-banyandb/pull/1555). BydbQL measure
+streaming and the stream data model remain pending. The stream timestamp-window option below is still a proposal, not a
 feature of the implemented trace API. BydbQL streaming currently rejects measure,
 stream, property and dedicated TopN statements with UNIMPLEMENTED before output.
 Existing unary APIs remain available.
@@ -572,7 +590,7 @@ stream drained node streams before merging. The merged trace StreamQuery now use
 a lazy ordered merge and incremental data-node scanning, shared by native and
 BydbQL entry points. Its unary Query retains the whole-result merge.
 
-The public measure and stream-model handlers remain implementation work.
+The public stream-model handler remains implementation work.
 Multi-group stream data-node materialization must also be addressed to meet the
 intended memory behavior. Wrapping an existing unary response in chunks would
 implement the protobuf shape without delivering progressive execution.
@@ -605,8 +623,10 @@ specification for all three models. Trace now has implemented coverage in
 `test/integration/standalone/trace_stream` and
 `test/integration/distributed/trace_stream`, including BydbQL fixture coverage;
 its measured results and gate history are in [trace-benchmark.md](trace-benchmark.md).
-These results do not establish coverage or performance for the pending measure
-and stream-model APIs.
+The measure suites are `test/integration/standalone/measure_stream` and
+`test/integration/distributed/measure_stream`, with results in
+[measure-benchmark.md](measure-benchmark.md). These results do not establish coverage
+or performance for the pending stream-model API.
 
 ### Correctness oracle and comparison procedure
 
