@@ -58,7 +58,7 @@ var (
 	// explicitRootFlags records which persistent root flags were given on the command line
 	// of the current invocation. It is captured before config.BindFlags copies viper values
 	// into the flag set, because after that point Changed() is true for every flag that has
-	// a viper default (e.g. addr). The data commands use it to reject -a/--addr.
+	// a viper default (e.g. addr). The data and rca commands use it to reject -a/--addr.
 	explicitRootFlags = map[string]bool{}
 )
 
@@ -167,7 +167,7 @@ func initConfig() {
 	}
 	// The data commands take their settings from flags, plan.yaml and BYDBCTL_* only, rca from flags: they
 	// neither read nor create the config file, so they never look up the home directory.
-	if findErr == nil && isDataCommand(command) {
+	if findErr == nil && ignoresConfigFile(command) {
 		bindEnvAndFlags()
 		return
 	}

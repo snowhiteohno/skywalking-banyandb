@@ -21,10 +21,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
-	"os"
-	"os/signal"
 	"slices"
-	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -80,10 +77,8 @@ func newRCACollectCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			ctx, stop := signalContext(cmd.Context())
 			defer stop()
-			// A second signal stops bydbctl at once.
-			context.AfterFunc(ctx, stop)
 			ctx, cancel := context.WithTimeout(ctx, f.timeout)
 			defer cancel()
 			return rca.CollectMetrics(ctx, m, cmd.OutOrStdout())

@@ -45,7 +45,6 @@ type folder struct {
 	sources map[string]json.RawMessage // of the block
 	dir     string
 	created bool
-	added   bool
 }
 
 // openFolder locks dir and checks that the metrics can be added to it. A missing or an empty
@@ -173,11 +172,13 @@ func (f *folder) add(started time.Time, entry any) (replaced bool, err error) {
 		f.fields["rca"] = block
 		err = resume.WriteFile(path, f.fields)
 	}
-	f.added = err == nil || hasEntry(path)
-	if err != nil {
-		return f.added, fmt.Errorf("write %s: %w", manifest.FileName, err)
+	switch {
+	case err == nil:
+		return true, nil
+	case hasEntry(path):
+		return true, fmt.Errorf("the metrics are saved, but a crash could still lose them: %w", err)
 	}
-	return true, nil
+	return false, fmt.Errorf("write %s: %w", manifest.FileName, err)
 }
 
 func (f *folder) withEntry(entry any) (json.RawMessage, error) {
@@ -214,10 +215,10 @@ func hasEntry(path string) bool {
 	return json.Unmarshal(data, &m) == nil && m.RCA.Sources[sourceName] != nil
 }
 
-// close releases the lock and removes a folder this run created and added nothing to.
+// close releases the lock and removes a folder this run created if it is empty.
 func (f *folder) close() {
 	_ = f.unlock()
-	if f.created && !f.added {
+	if f.created {
 		_ = os.Remove(f.dir)
 	}
 }

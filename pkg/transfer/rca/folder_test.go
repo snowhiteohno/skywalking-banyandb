@@ -81,6 +81,14 @@ func TestOpenFolder_Refuses(t *testing.T) {
 	}
 }
 
+func TestOpenFolder_RefusesALinkedSamplesFolder(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, manifest.FileName, combined)
+	require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(dir, "rca")))
+	_, err := openFolder(dir, io.Discard)
+	require.ErrorContains(t, err, "is not a directory")
+}
+
 func TestOpenFolder_AcceptsTheLockFileOfARefusedExport(t *testing.T) {
 	dir := t.TempDir()
 	put(t, dir, resume.LockPath(exporter.ProgressFileName), "")

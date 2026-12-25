@@ -42,6 +42,7 @@ import (
 	"github.com/apache/skywalking-banyandb/pkg/transfer/format/manifest"
 	"github.com/apache/skywalking-banyandb/pkg/transfer/importer"
 	"github.com/apache/skywalking-banyandb/pkg/transfer/resume"
+	"github.com/apache/skywalking-banyandb/pkg/version"
 )
 
 const rcaHeader = "name,labels,pod_name,agent_id,timestamp,value\n"
@@ -52,6 +53,7 @@ type rcaEntry struct {
 	ResultCoverage string
 	History        string
 	SampleTimes    string
+	Tool           string
 	Scope          struct {
 		Start, End string
 		Pods       []string
@@ -103,6 +105,9 @@ func rcaProxy(t *testing.T, pods map[string]http.HandlerFunc) string {
 
 func runRCA(t *testing.T, args ...string) (int, string) {
 	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	defer func() { require.NoFileExists(t, filepath.Join(home, ".bydbctl.yaml")) }()
 	root := &cobra.Command{Use: "root", SilenceErrors: true, SilenceUsage: true}
 	cmd.RootCmdFlags(root)
 	t.Cleanup(cmd.ResetFlags)
@@ -188,6 +193,7 @@ func TestRCAMetricWindowCollect(t *testing.T) {
 		require.Equal(t, []string{"a", "b"}, e.Scope.Pods, "a repeated pod counts once")
 		require.Equal(t, []string{at(0), at(100)}, []string{e.Scope.Start, e.Scope.End})
 		require.EqualValues(t, 32<<20, e.Limits.MaxBytes)
+		require.Equal(t, "bydbctl "+version.Parse(), e.Tool)
 		require.Len(t, e.Pods, 2)
 		a, b := e.Pods[0], e.Pods[1]
 		require.Equal(t, []any{"observed", 4, at(0), at(95), ""}, []any{a.Status, a.Rows, a.First, a.Last, a.CutFrom})
@@ -422,7 +428,13 @@ func TestRCAMetricWindowCollect(t *testing.T) {
 			"--timeout":          {"--timeout", "0s"},
 			"--output":           {"--output", ""},
 			"--node":             {"--node", "x"},
-			"--group":            {"--group", "x"},
+			"without a query":    {"--fodc", "http://x?user=hunter2"},
+			"URL of the FODC":    {"--fodc", "http://x#hunter2"},
+			"--group does not":   {"--group", "x"},
+			"--addr does":        {"--addr", "http://x"},
+			"--config does":      {"--config", "x"},
+			"--username does":    {"--username", "x"},
+			"--password does":    {"--password", "hunter2"},
 		} {
 			code, out := runRCA(t, append(append([]string{}, good...), args...)...)
 			require.Equal(t, exitcode.ExitUsage, code, out)

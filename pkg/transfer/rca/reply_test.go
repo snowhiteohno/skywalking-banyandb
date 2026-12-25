@@ -6,7 +6,7 @@
 // not use this file except in compliance with the License.
 // You may obtain a copy of the License at
 //
-//	http://www.apache.org/licenses/LICENSE-2.0
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing,
 // software distributed under the License is distributed on an
@@ -14,6 +14,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+
 package rca
 
 import (
@@ -51,11 +52,12 @@ func TestReadReply_KeepsTheWindowInTimeOrder(t *testing.T) {
 		seriesJSON("a", "up", `{"z":"<1>","b":"2"}`, point(-1, "1"), point(0, "2"), point(59, "3.5"), point(60, "4")),
 		seriesJSON("a", "outside", `{}`, point(60, "9")),
 		seriesJSON("a", "cpu", `{}`, point(59, "5"), point(30, "6")),
+		seriesJSON("a", "up", `{"a":"0"}`, point(59, "7")),
 	}, ",")+"]\n", maxReplyBytes)
 	require.NoError(t, err)
-	require.Equal(t, []series{{"up", `{"b":"2","z":"<1>"}`, "a"}, {"cpu", "{}", "a"}}, r.series)
+	require.Equal(t, []series{{"up", `{"b":"2","z":"<1>"}`, "a"}, {"cpu", "{}", "a"}, {"up", `{"a":"0"}`, "a"}}, r.series)
 	at := func(sec int64) int64 { return windowStart.UnixNano() + sec*int64(time.Second) }
-	require.Equal(t, []sample{{at(0), 2, 0}, {at(30), 6, 1}, {at(59), 5, 1}, {at(59), 3.5, 0}}, r.samples)
+	require.Equal(t, []sample{{at(0), 2, 0}, {at(30), 6, 1}, {at(59), 5, 1}, {at(59), 7, 2}, {at(59), 3.5, 0}}, r.samples)
 }
 
 func TestReadReply_EmptyListHasNoSamples(t *testing.T) {

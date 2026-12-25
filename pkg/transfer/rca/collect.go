@@ -31,8 +31,8 @@ import (
 	"github.com/apache/skywalking-banyandb/pkg/transfer/exitcode"
 )
 
-// requestTimeout bounds the one request made for a pod.
-const requestTimeout = 15 * time.Second
+// requestTimeout bounds the one request made for a pod. Tests shorten it.
+var requestTimeout = 15 * time.Second
 
 // The statuses of a pod.
 const (
@@ -95,15 +95,18 @@ func CollectMetrics(ctx context.Context, m Metrics, log io.Writer) (err error) {
 	unreachable := 0
 	for _, pod := range m.Pods {
 		p, podErr := collectPod(ctx, m, pod, out)
+		if p.Reason == reasonUnreachable {
+			unreachable++
+		}
 		if ctx.Err() != nil {
+			if unreachable == len(pods)+1 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return errProxyUnreachable
+			}
 			return stopped(ctx)
 		}
 		var write *writeError
 		if errors.As(podErr, &write) {
 			return exitcode.Exit(exitcode.ExitRuntime, "%w", podErr)
-		}
-		if p.Reason == reasonUnreachable {
-			unreachable++
 		}
 		line := fmt.Sprintf("pod %s: %s, %d rows", pod, p.Status, p.Rows)
 		if p.CutFrom != "" {
@@ -116,7 +119,7 @@ func CollectMetrics(ctx context.Context, m Metrics, log io.Writer) (err error) {
 		pods = append(pods, p)
 	}
 	if unreachable == len(pods) {
-		return exitcode.Exit(exitcode.ExitPreflight, "the FODC proxy cannot be reached")
+		return errProxyUnreachable
 	}
 	if !slices.ContainsFunc(pods, func(p podResult) bool { return p.Status != statusFailed }) {
 		return exitcode.Exit(exitcode.ExitRuntime, "every pod failed, nothing was saved")
@@ -152,6 +155,8 @@ func CollectMetrics(ctx context.Context, m Metrics, log io.Writer) (err error) {
 	fmt.Fprintf(log, "saved to %s; the files are private and not sanitized\n", m.Output)
 	return exitcode.Exit(exitcode.ExitIncomplete, "the evidence may have gaps: coverage is %s", coverage)
 }
+
+var errProxyUnreachable = exitcode.Exit(exitcode.ExitPreflight, "the FODC proxy cannot be reached")
 
 func stopped(ctx context.Context) error {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {

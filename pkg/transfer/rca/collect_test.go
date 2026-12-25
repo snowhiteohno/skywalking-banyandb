@@ -6,7 +6,7 @@
 // not use this file except in compliance with the License.
 // You may obtain a copy of the License at
 //
-//	http://www.apache.org/licenses/LICENSE-2.0
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing,
 // software distributed under the License is distributed on an
@@ -117,6 +117,27 @@ func TestCollectMetrics_AFailedManifestWriteLeavesNothing(t *testing.T) {
 	require.Equal(t, []string{"manifest.json", "manifest.json/in the way"}, names(t, dir))
 }
 
+// Only the last sync fails: the new manifest names the samples, so they have to stay.
+func TestCollectMetrics_AFailedLastSyncKeepsTheSamples(t *testing.T) {
+	skipRoot(t)
+	for _, m := range []string{"", combined} {
+		dir := t.TempDir()
+		if m != "" {
+			put(t, dir, manifest.FileName, m)
+		}
+		err := collect(context.Background(), t, dir, func(w http.ResponseWriter, r *http.Request) {
+			_ = os.MkdirAll(filepath.Join(dir, filepath.FromSlash(samplesDir)), 0o700)
+			_ = os.Chmod(dir, 0o300) // a rename works, a sync does not
+			answer(point(1, "7"))(w, r)
+		})
+		require.NoError(t, os.Chmod(dir, 0o700))
+		require.Equal(t, exitcode.ExitRuntime, exitcode.For(err), "%v", err)
+		require.ErrorContains(t, err, "the metrics are saved")
+		require.True(t, hasEntry(filepath.Join(dir, manifest.FileName)))
+		require.FileExists(t, filepath.Join(dir, filepath.FromSlash(samplesPath)))
+	}
+}
+
 func TestHasEntry(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, manifest.FileName)
@@ -181,20 +202,83 @@ func TestCollectMetrics_AsksForEachPodOnce(t *testing.T) {
 	require.EqualValues(t, 2, requests.Load())
 }
 
-// A connect that hangs ends with the time of the request, not with a dial error.
-func TestFetch_AHangingConnectIsUnreachable(t *testing.T) {
+// A connect that hangs ends with the time of the request or of the run, not with a dial error.
+func TestCollectMetrics_AHangingConnectIsUnreachable(t *testing.T) {
 	saved := http.DefaultTransport
 	defer func() { http.DefaultTransport = saved }()
+	dialing := make(chan struct{}, 2)
 	http.DefaultTransport = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		dialing <- struct{}{}
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}}
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	proxy, err := url.Parse("http://proxy")
-	require.NoError(t, err)
-	_, err = fetch(ctx, Metrics{Proxy: proxy}, "data-0")
-	require.Equal(t, reasonUnreachable, failure(err), "%v", err)
+	run := func(ctx context.Context) error {
+		return CollectMetrics(ctx, Metrics{Proxy: &url.URL{Scheme: "http", Host: "proxy"}, Output: t.TempDir(), Pods: []string{"a", "b"}}, io.Discard)
+	}
+	t.Run("timeout of the run", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		require.Equal(t, exitcode.ExitPreflight, exitcode.For(run(ctx)))
+		<-dialing
+	})
+	t.Run("Ctrl-C", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			<-dialing
+			cancel()
+		}()
+		require.Equal(t, exitcode.ExitRuntime, exitcode.For(run(ctx)))
+	})
+	t.Run("timeout of each request", func(t *testing.T) {
+		shortenRequests(t)
+		require.Equal(t, exitcode.ExitPreflight, exitcode.For(run(context.Background())))
+	})
+}
+
+func shortenRequests(t *testing.T) {
+	saved := requestTimeout
+	requestTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { requestTimeout = saved })
+}
+
+func TestCollectMetrics_AFailedPodDoesNotStopTheOthers(t *testing.T) {
+	for reason, second := range map[string]func(*httptest.Server, *http.Request){
+		"timeout":     func(_ *httptest.Server, r *http.Request) { <-r.Context().Done() },
+		"unreachable": nil,
+	} {
+		t.Run(reason, func(t *testing.T) {
+			dir := t.TempDir()
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("pod_name") == "bad" {
+					second(srv, r)
+					return
+				}
+				if second == nil {
+					_ = srv.Listener.Close() // the next connection is refused
+				}
+				answer(point(1, "7"))(w, r)
+			}))
+			defer srv.Close()
+			pods := []string{"data-0", "bad"}
+			if second != nil {
+				shortenRequests(t)
+				pods = []string{"bad", "data-0"}
+			}
+			proxy, err := url.Parse(srv.URL)
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			err = CollectMetrics(ctx, Metrics{
+				Proxy: proxy, Output: dir, Pods: pods, Start: windowStart, End: windowEnd, MaxBytes: 1 << 20,
+			}, io.Discard)
+			require.Equal(t, exitcode.ExitIncomplete, exitcode.For(err), "%v", err)
+			body, err := os.ReadFile(filepath.Join(dir, manifest.FileName))
+			require.NoError(t, err)
+			require.Contains(t, string(body), `"reason": "`+reason+`"`)
+			require.FileExists(t, filepath.Join(dir, filepath.FromSlash(samplesPath)))
+		})
+	}
 }
 
 func TestSamplesFile_StopsBetweenRows(t *testing.T) {
