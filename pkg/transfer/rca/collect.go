@@ -100,7 +100,7 @@ func CollectMetrics(ctx context.Context, m Metrics, log io.Writer) (err error) {
 		}
 		if ctx.Err() != nil {
 			if unreachable == len(pods)+1 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return errProxyUnreachable
+				return exitcode.Exit(exitcode.ExitPreflight, "the FODC proxy cannot be reached within --timeout")
 			}
 			return stopped(ctx)
 		}
@@ -119,7 +119,7 @@ func CollectMetrics(ctx context.Context, m Metrics, log io.Writer) (err error) {
 		pods = append(pods, p)
 	}
 	if unreachable == len(pods) {
-		return errProxyUnreachable
+		return exitcode.Exit(exitcode.ExitPreflight, "the FODC proxy cannot be reached")
 	}
 	if !slices.ContainsFunc(pods, func(p podResult) bool { return p.Status != statusFailed }) {
 		return exitcode.Exit(exitcode.ExitRuntime, "every pod failed, nothing was saved")
@@ -155,8 +155,6 @@ func CollectMetrics(ctx context.Context, m Metrics, log io.Writer) (err error) {
 	fmt.Fprintf(log, "saved to %s; the files are private and not sanitized\n", m.Output)
 	return exitcode.Exit(exitcode.ExitIncomplete, "the evidence may have gaps: coverage is %s", coverage)
 }
-
-var errProxyUnreachable = exitcode.Exit(exitcode.ExitPreflight, "the FODC proxy cannot be reached")
 
 func stopped(ctx context.Context) error {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {

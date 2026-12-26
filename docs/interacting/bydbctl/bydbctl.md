@@ -1164,7 +1164,7 @@ what is known about them to the `rca` block of `manifest.json`. The files are pr
 | Exit | Meaning |
 | --- | --- |
 | `1` | bad flags |
-| `2` | the folder is refused or in use, or the proxy can't be reached |
+| `2` | the folder is refused or in use, or the proxy can't be reached, also when `--timeout` ends the run |
 | `3` | `--timeout`, Ctrl-C, a failed write, or every pod failed; nothing is saved unless the error says so |
 | `8` | saved, but the evidence has or may have gaps |
 

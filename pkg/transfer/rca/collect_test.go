@@ -206,38 +206,35 @@ func TestCollectMetrics_AsksForEachPodOnce(t *testing.T) {
 func TestCollectMetrics_AHangingConnectIsUnreachable(t *testing.T) {
 	saved := http.DefaultTransport
 	defer func() { http.DefaultTransport = saved }()
-	dialing := make(chan struct{}, 2)
-	http.DefaultTransport = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		dialing <- struct{}{}
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}}
-	run := func(ctx context.Context) error {
+	run := func(ctx context.Context, dialing func()) error {
+		http.DefaultTransport = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			dialing()
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}}
 		return CollectMetrics(ctx, Metrics{Proxy: &url.URL{Scheme: "http", Host: "proxy"}, Output: t.TempDir(), Pods: []string{"a", "b"}}, io.Discard)
 	}
 	t.Run("timeout of the run", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		defer cancel()
-		require.Equal(t, exitcode.ExitPreflight, exitcode.For(run(ctx)))
-		<-dialing
+		err := run(ctx, func() {})
+		require.Equal(t, exitcode.ExitPreflight, exitcode.For(err))
+		require.ErrorContains(t, err, "within --timeout")
 	})
 	t.Run("Ctrl-C", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
-		go func() {
-			<-dialing
-			cancel()
-		}()
-		require.Equal(t, exitcode.ExitRuntime, exitcode.For(run(ctx)))
+		defer cancel()
+		require.Equal(t, exitcode.ExitRuntime, exitcode.For(run(ctx, cancel)))
 	})
 	t.Run("timeout of each request", func(t *testing.T) {
-		shortenRequests(t)
-		require.Equal(t, exitcode.ExitPreflight, exitcode.For(run(context.Background())))
+		shortenRequests(t, 50*time.Millisecond)
+		require.Equal(t, exitcode.ExitPreflight, exitcode.For(run(context.Background(), func() {})))
 	})
 }
 
-func shortenRequests(t *testing.T) {
+func shortenRequests(t *testing.T, limit time.Duration) {
 	saved := requestTimeout
-	requestTimeout = 100 * time.Millisecond
+	requestTimeout = limit
 	t.Cleanup(func() { requestTimeout = saved })
 }
 
@@ -262,7 +259,7 @@ func TestCollectMetrics_AFailedPodDoesNotStopTheOthers(t *testing.T) {
 			defer srv.Close()
 			pods := []string{"data-0", "bad"}
 			if second != nil {
-				shortenRequests(t)
+				shortenRequests(t, time.Second)
 				pods = []string{"bad", "data-0"}
 			}
 			proxy, err := url.Parse(srv.URL)
